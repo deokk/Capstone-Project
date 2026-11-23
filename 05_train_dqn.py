@@ -1,3 +1,4 @@
+import argparse
 from collections import deque
 from pathlib import Path
 
@@ -5,16 +6,28 @@ import numpy as np
 import torch
 from torch import nn
 
-
-# Easy-to-modify constants
-K = 6
-INPUT_DIM = K * K
-POWER_CANDIDATES = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
-NUM_POWER_CANDIDATES = len(POWER_CANDIDATES)
-NUM_ACTIONS = NUM_POWER_CANDIDATES ** K
-NOISE_POWER = 1e-6
-EPSILON = 1e-30
-RANDOM_SEED = 42
+from artifact_metadata import config_signature, require_compatible_metadata, write_metadata
+from communication import compute_sum_capacity
+from experiment_config import (
+    DATA_DIR,
+    EPSILON,
+    INPUT_DIM,
+    K,
+    NOISE_POWER,
+    NUM_ACTIONS,
+    NUM_POWER_CANDIDATES,
+    POWER_CANDIDATES,
+    RANDOM_SEED,
+    RESULTS_DIR,
+)
+from training_utils import (
+    DEVICE_CHOICES,
+    move_batch,
+    print_runtime,
+    resolve_device,
+    runtime_details,
+    seed_everything,
+)
 
 EPISODES = 50000
 BATCH_SIZE = 128
@@ -26,10 +39,6 @@ EPSILON_END = 0.05
 EPSILON_DECAY_STEPS = 40000
 GAMMA = 0.0
 PRINT_EVERY = 1000
-
-DATA_DIR = Path("data")
-RESULTS_DIR = Path("results")
-
 
 class ReplayBuffer:
     """Replay buffer for one-step DQN transitions: state, action, reward."""
@@ -133,35 +142,6 @@ def normalize_H(H_train, H_test):
     return X_train.astype(np.float32), X_test.astype(np.float32), mean, std
 
 
-def compute_sinr(H, P, noise_power):
-    """
-    Compute SINR for all IoT devices.
-
-    Desired signal for device k is from router k. Interference is received
-    power from all other routers. H is already a power gain/pathloss-scale
-    value, so it is used directly and is not squared.
-    """
-    desired_signal = P * np.diag(H)
-    received_power = H.dot(P)
-    interference = received_power - desired_signal
-    sinr = desired_signal / (noise_power + interference)
-
-    if np.any(sinr < 0.0):
-        raise ValueError("SINR contains negative values.")
-
-    return sinr
-
-
-def compute_sum_capacity(H, P, noise_power):
-    sinr = compute_sinr(H, P, noise_power)
-    capacity = np.sum(np.log2(1.0 + sinr))
-
-    if not np.isfinite(capacity):
-        raise ValueError("Capacity is not finite.")
-
-    return capacity
-
-
 def compute_reward(H, action_index, action_power_table):
     P = action_power_table[action_index]
     H_matrix = H.reshape(K, K)
@@ -173,19 +153,22 @@ def epsilon_by_episode(episode):
     return EPSILON_START + fraction * (EPSILON_END - EPSILON_START)
 
 
-def choose_action(model, state, epsilon):
+def choose_action(model, state, epsilon, device):
     if np.random.random() < epsilon:
         return np.random.randint(NUM_ACTIONS)
 
     model.eval()
     with torch.no_grad():
-        state_tensor = torch.tensor(state, dtype=torch.float32).unsqueeze(0)
+        state_tensor = torch.tensor(state, dtype=torch.float32, device=device).unsqueeze(0)
         q_values = model(state_tensor)
         return int(torch.argmax(q_values, dim=1).item())
 
 
-def update_dqn(model, optimizer, replay_buffer):
-    states, actions, rewards = replay_buffer.sample(BATCH_SIZE)
+def update_dqn(model, optimizer, replay_buffer, device, batch_size):
+    states, actions, rewards = replay_buffer.sample(batch_size)
+    states = move_batch(states, device)
+    actions = move_batch(actions, device)
+    rewards = move_batch(rewards, device)
 
     q_values = model(states)
     q_pred = q_values.gather(1, actions.view(-1, 1)).squeeze(1)
@@ -201,36 +184,37 @@ def update_dqn(model, optimizer, replay_buffer):
     return loss.item()
 
 
-def train_dqn(X_train, H_train, action_power_table):
-    model = DQN(INPUT_DIM, NUM_ACTIONS)
+def train_dqn(X_train, H_train, action_power_table, device, episodes, batch_size):
+    model = DQN(INPUT_DIM, NUM_ACTIONS).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
     replay_buffer = ReplayBuffer(BUFFER_CAPACITY)
 
     recent_rewards = deque(maxlen=PRINT_EVERY)
     recent_losses = deque(maxlen=PRINT_EVERY)
 
-    for episode in range(1, EPISODES + 1):
+    warmup_steps = max(WARMUP_STEPS, batch_size)
+    for episode in range(1, episodes + 1):
         sample_index = np.random.randint(H_train.shape[0])
         state = X_train[sample_index]
         H_original = H_train[sample_index]
 
         epsilon = epsilon_by_episode(episode)
-        action = choose_action(model, state, epsilon)
+        action = choose_action(model, state, epsilon, device)
         reward = compute_reward(H_original, action, action_power_table)
 
         replay_buffer.push(state, action, reward)
         recent_rewards.append(reward)
 
-        if len(replay_buffer) >= WARMUP_STEPS:
+        if len(replay_buffer) >= warmup_steps:
             model.train()
-            loss = update_dqn(model, optimizer, replay_buffer)
+            loss = update_dqn(model, optimizer, replay_buffer, device, batch_size)
             recent_losses.append(loss)
 
         if episode == 1 or episode % PRINT_EVERY == 0:
             average_reward = np.mean(recent_rewards)
             average_loss = np.mean(recent_losses) if recent_losses else 0.0
             print(
-                f"Episode {episode:5d}/{EPISODES}, "
+                f"Episode {episode:5d}/{episodes}, "
                 f"epsilon: {epsilon:.3f}, "
                 f"average reward: {average_reward:.6e}, "
                 f"DQN loss: {average_loss:.6e}"
@@ -239,10 +223,10 @@ def train_dqn(X_train, H_train, action_power_table):
     return model
 
 
-def evaluate_model(model, X_test, H_test, label_test, action_power_table):
+def evaluate_model(model, X_test, H_test, label_test, action_power_table, device):
     model.eval()
     with torch.no_grad():
-        X_tensor = torch.from_numpy(X_test)
+        X_tensor = move_batch(torch.from_numpy(X_test), device)
         q_values = model(X_tensor)
         action_indices = torch.argmax(q_values, dim=1).cpu().numpy()
 
@@ -293,18 +277,44 @@ def evaluate_baselines(H_test, label_test):
     print(f"Average all-max ratio: {np.mean(all_max_capacity / fullsearch_capacity):.6e}")
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Train the one-step power-control DQN.")
+    parser.add_argument("--device", choices=DEVICE_CHOICES, default="auto")
+    parser.add_argument("--episodes", type=int, default=EPISODES)
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--seed", type=int, default=RANDOM_SEED)
+    parser.add_argument("--output-dir", type=str, default=str(RESULTS_DIR))
+    return parser.parse_args()
+
+
 def main():
-    np.random.seed(RANDOM_SEED)
-    torch.manual_seed(RANDOM_SEED)
-    RESULTS_DIR.mkdir(exist_ok=True)
+    args = parse_args()
+    if args.episodes <= 0 or args.batch_size <= 0:
+        raise ValueError("episodes and batch-size must be positive.")
+
+    require_compatible_metadata(DATA_DIR / "channel_metadata.json", "channel_data")
+    require_compatible_metadata(DATA_DIR / "label_metadata.json", "fullsearch_labels")
+    device = resolve_device(args.device)
+    seed_everything(args.seed)
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    print_runtime(device)
 
     action_power_table = generate_action_power_table(POWER_CANDIDATES, K)
     H_train, H_test, label_test = load_data()
     X_train, X_test, mean, std = normalize_H(H_train, H_test)
 
-    model = train_dqn(X_train, H_train, action_power_table)
-    result = evaluate_model(model, X_test, H_test, label_test, action_power_table)
+    model = train_dqn(
+        X_train,
+        H_train,
+        action_power_table,
+        device,
+        args.episodes,
+        args.batch_size,
+    )
+    result = evaluate_model(model, X_test, H_test, label_test, action_power_table, device)
     evaluate_baselines(H_test, label_test)
+    runtime = runtime_details(device)
 
     torch.save(
         {
@@ -316,13 +326,29 @@ def main():
             "input_std": std,
             "epsilon": EPSILON,
             "gamma": GAMMA,
+            "noise_power": NOISE_POWER,
+            "config_signature": config_signature(),
+            "training_seed": args.seed,
+            "runtime": runtime,
         },
-        RESULTS_DIR / "dqn_model.pt",
+        output_dir / "dqn_model.pt",
     )
 
-    np.savetxt(RESULTS_DIR / "dqn_result.dat", result)
-    print(f"Saved {RESULTS_DIR / 'dqn_model.pt'}")
-    print(f"Saved {RESULTS_DIR / 'dqn_result.dat'}")
+    np.savetxt(output_dir / "dqn_result.dat", result)
+    write_metadata(
+        output_dir / "dqn_metadata.json",
+        "dqn",
+        {
+            "episodes": args.episodes,
+            "batch_size": args.batch_size,
+            "learning_rate": LEARNING_RATE,
+            "gamma": GAMMA,
+            "training_seed": args.seed,
+            "runtime": runtime,
+        },
+    )
+    print(f"Saved {output_dir / 'dqn_model.pt'}")
+    print(f"Saved {output_dir / 'dqn_result.dat'}")
 
 
 if __name__ == "__main__":
