@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "stage": "channel_data",
+  "created_at_utc": "2026-09-09T11:39:22.137425+00:00",
+  "config_signature": "89e0660603b5c308",
+  "config": {
+    "k": 6,
+    "area_size": 100.0,
+    "pathloss_exponent": 3.0,
+    "min_distance": 1.0,
+    "train_sample_count": 10000,
+    "test_sample_count": 2000,
+    "power_candidates": [
+      0.0,
+      0.25,
+      0.5,
+      0.75,
+      1.0
+    ],
+    "noise_power": 1e-06,
+    "epsilon": 1e-30,
+    "random_seed": 42,
+    "input_dim": 36,
+    "output_dim": 30,
+    "num_actions": 15625,
+    "channel_gain_definition": "H[k,m] is power gain from router m to device k; do not square H"
+  },
+  "details": {
+    "files": [
+      "H_train.dat",
+      "H_test.dat",
+      "positions_train.dat",
+      "positions_test.dat"
+    ]
+  }
+}
