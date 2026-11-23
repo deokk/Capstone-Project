@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AI 송신 전력 제어 시뮬레이터</title>
+<style>
+  :root {
+    --ink: #1b2430; --muted: #5b6472; --line: #dde4ec;
+    --panel: #eef2f7; --accent: #1d4ed8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 1.5rem 2rem; color: var(--ink);
+    font-family: "Apple SD Gothic Neo", -apple-system, system-ui, sans-serif;
+    background: #f7f9fc;
+  }
+  header { margin-bottom: 1.2rem; display: flex; align-items: flex-start;
+    justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+  .navlink { padding: 0.4rem 0.7rem; border: 1px solid var(--line); border-radius: 6px;
+    background: #fff; color: var(--accent); font-size: 0.88rem; font-weight: 600;
+    text-decoration: none; white-space: nowrap; }
+  .navlink:hover { background: var(--panel); }
+  h1 { font-size: 1.35rem; margin: 0 0 0.3rem; }
+  #status { color: var(--muted); font-size: 0.88rem; }
+  .layout { display: grid; grid-template-columns: 560px minmax(430px, 1fr); gap: 1.6rem;
+    align-items: start; }
+  @media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } }
+  .panel { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 1.1rem 1.2rem; }
+  .controls { display: flex; gap: 1.1rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.9rem; }
+  .controls label { font-size: 0.9rem; color: var(--muted); display: flex; align-items: center; gap: 0.45rem; }
+  select, button { font: inherit; padding: 0.3rem 0.6rem; border: 1px solid var(--line);
+    border-radius: 6px; background: #fff; cursor: pointer; }
+  button:hover { background: var(--panel); }
+  input[type=range] { width: 140px; }
+  #countLabel { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); min-width: 1.4rem; }
+  .stage { position: relative; background: #fff; border-radius: 8px; }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%;
+    border-radius: 8px; pointer-events: none; }
+  svg { position: relative; width: 100%; height: auto; display: block;
+    border-radius: 8px; touch-action: none; }
+  .hint { color: var(--muted); font-size: 0.85rem; margin-top: 0.6rem; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+  th, td { border-bottom: 1px solid var(--line); padding: 0.45rem 0.6rem; text-align: left; }
+  th { background: var(--panel); font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.highlight td { background: #f2f6ff; font-weight: 600; }
+  td.unavailable { color: var(--muted); font-style: italic; text-align: center; }
+  td .sub { color: var(--muted); font-size: 0.78rem; font-weight: 400; margin-top: 0.1rem; }
+  th:not(:first-child), td.num { text-align: right; white-space: nowrap; }
+  h2 { font-size: 0.95rem; margin: 1.3rem 0 0.5rem; color: var(--muted); font-weight: 600; }
+  #power { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+  .chip { display: grid; gap: 1px; min-width: 3.9rem; padding: 0.3rem 0.4rem;
+    border: 1px solid transparent; border-radius: 6px; background: var(--chip);
+    color: #fff; text-align: center; font-variant-numeric: tabular-nums; }
+  .chip-power { font-size: 0.86rem; font-weight: 700; }
+  .chip-sinr { font-size: 0.72rem; opacity: 0.92; }
+  .chip-bits { font-size: 0.72rem; opacity: 0.75; }
+  .chip.off { background: #eef2f7; color: #8c97a6; }
+  /* Under the chosen service threshold: on, useful, but outside the shading.
+     The marker has to read on every palette colour, so it is a filled pill
+     rather than a border - an amber edge disappears on the red chip. */
+  .chip.below .chip-sinr { background: #fbbf24; color: #442b00; border-radius: 3px;
+    margin: 0 -0.15rem; font-weight: 700; opacity: 1; }
+  #powerNote { color: var(--muted); font-size: 0.8rem; line-height: 1.5; margin: 0.5rem 0 0; }
+  #note { color: var(--muted); font-size: 0.85rem; line-height: 1.55; margin-top: 0.9rem; }
+  #batch { margin-top: 0.8rem; }
+  #batch table { margin-bottom: 0.5rem; }
+  .pending { color: var(--muted); font-size: 0.85rem; line-height: 1.5; margin: 0.4rem 0 0; }
+  button:disabled { opacity: 0.5; cursor: default; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>AI 송신 전력 제어 시뮬레이터</h1>
+    <div id="status">모델을 불러오는 중…</div>
+  </div>
+  <a class="navlink" href="../dashboard/index.html">← 실험 결과 대시보드</a>
+</header>
+
+<div class="layout">
+  <div class="panel">
+    <div class="controls">
+      <label>라우터 수
+        <input type="range" id="count" min="2" max="20" value="6" />
+        <span id="countLabel">6</span>
+      </label>
+      <label>배치
+        <select id="layout">
+          <option value="paired" selected>근접 페어링 (현실적 IoT)</option>
+          <option value="random">무작위 (최악 조건)</option>
+          <option value="dense">밀집 (간섭 심함)</option>
+        </select>
+      </label>
+      <label>서비스 기준
+        <select id="coverageDb">
+          <option value="0">SINR 0 dB</option>
+          <option value="10" selected>SINR 10 dB</option>
+          <option value="20">SINR 20 dB</option>
+        </select>
+      </label>
+      <button id="shuffle">다시 배치</button>
+    </div>
+    <div class="stage">
+      <canvas id="coverage"></canvas>
+      <svg id="map" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+    <p class="hint">
+      사각형이 라우터, 원이 디바이스입니다. 같은 색이 한 쌍이고, 회색은 꺼진 링크입니다.
+      선 굵기가 할당 전력이며 붉은 점선은 간섭입니다. <strong>끌어서 옮겨 보세요.</strong>
+    </p>
+    <p class="hint">
+      기본값인 <strong>근접 페어링</strong>은 기기가 자기 라우터 근처에 있는 실제 IoT
+      배치입니다. <strong>무작위</strong>는 기기와 라우터를 넓은 영역에 독립적으로
+      뿌리는 최악 조건이라 내 기기보다 남의 라우터가 더 가깝습니다. 그래서 대부분의
+      라우터를 끄는 것이 최적해가 되는데, 알고리즘 때문이 아니라 그 지형에서는
+      동시에 보낼 수 없기 때문입니다.
+    </p>
+    <p class="hint">
+      옅게 칠한 영역은 그 자리에 수신기를 놓았을 때 <strong>선택한 SINR 기준 이상</strong>을
+      얻는 범위이고, 색은 그 지점을 가장 잘 서비스하는 라우터입니다.
+      전파에 물리적 경계는 없으므로 이 영역은 간섭까지 포함해 계산한 것이며,
+      다른 라우터를 켜면 줄어듭니다. 빈 곳은 어느 라우터로도 기준을 못 넘는 자리입니다.
+    </p>
+  </div>
+
+  <div class="panel">
+    <table id="results"></table>
+    <h2>GNN이 고른 라우터별 전력</h2>
+    <div id="power"></div>
+    <p id="powerNote">
+      칸마다 <strong>전력 / 링크 SINR / 용량(bit/s/Hz)</strong>입니다.
+      주황색 밑줄은 그 링크가 <strong>현재 서비스 기준에 못 미쳐</strong> 지도에서 음영
+      밖이라는 표시입니다. 그래도 켜 두는 이유는 모델이 최대화하는 것이 합용량이고
+      log2(1+SINR)에는 문턱이 없기 때문입니다 — 기준보다 조금 낮은 링크도 용량은
+      거의 그대로 나릅니다. 기준을 0 dB로 바꾸면 대부분 사라집니다.
+    </p>
+    <p id="note"></p>
+
+    <h2>배치 100개로 다시 평가</h2>
+    <p class="hint" style="margin-top:0">
+      위 표는 지금 보이는 배치 하나의 결과입니다. 운 좋은 배치일 수 있으므로,
+      같은 조건으로 새 배치를 여러 개 뽑아 평균과 표준편차를 봅니다.
+    </p>
+    <button id="evaluate">배치 100개 평가</button>
+    <div id="batch"></div>
+  </div>
+</div>
+
+<script src="needs-server.js"></script>
+<script type="module">
+// The import itself can fail (a missing file, or file:// blocking modules), and
+// that failure happens before any catch inside start() can run. Wrapping the
+// import too is what keeps the page from sitting silently on "불러오는 중".
+const report = (error) => {
+  const status = document.getElementById("status");
+  const served = location.protocol === "http:" || location.protocol === "https:";
+  if (status && served) {
+    status.textContent = `오류: ${error.message}`;
+  }
+  console.error(error);
+};
+try {
+  // The query string is carried into the import so a cache-busted reload also
+  // reloads the module; without it the browser keeps serving the old one.
+  const { start } = await import("./simulator.js" + location.search);
+  await start();
+} catch (error) {
+  report(error);
+}
+</script>
+</body>
+</html>
