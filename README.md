@@ -260,12 +260,25 @@ independently.
   - `difference`: `C(a) - C(a with router k off)`, that router's exact marginal
     contribution, so the harm it does to the others is charged back to it.
 
-  Factorizing the action space costs accuracy. Over three seeds the joint DQN
-  reaches 88.0% of the full-search optimum, while the branching variants top out
-  near 82-84% even with four times the episode budget. Interference coupling
-  needs a joint representation, but a joint representation needs `5^K` outputs —
-  7.81 GB at `K = 10`. Accuracy and scalability trade off directly. See section 9
-  of `PROJECT_PROGRESS.md` for the full comparison.
+  Under independent per-router argmax, factorizing looks costly. Over three
+  seeds the joint DQN reaches 88.0% of the full-search optimum, while the
+  branching variants reach 82-84% even with four times the episode budget
+  (200,000 vs 50,000). Most of that gap comes from the decoding, not from the
+  model: independent argmax cannot express a joint choice such as "turn on
+  exactly one of routers 1 and 2". Re-ranking the top 10 complete power vectors
+  by their real sum capacity (`decoding.py`) lifts branching + global (200,000
+  episodes) to 95.6%, ahead of the joint DQN's 91.8% under the same decoding.
+  The joint DQN gains only +3.8 %p because it already scores whole vectors,
+  which is what makes it the control. At the same 50,000-episode budget the
+  joint DQN is still ahead (91.8% vs 86.9%), so the reversal must be quoted
+  together with the 4x training difference.
+
+  So accuracy and scalability do not trade off directly: the factorized output
+  stays `K x 5`, while a joint output needs `5^K` values (7.81 GB at `K = 10`),
+  and the top-N search costs `O(N x K)` regardless of `5^K`. The decoding loss
+  is an interference effect and shrinks as link SIR improves (8.3 %p at
+  -12.3 dB, 1.7 %p at +17.1 dB for the supervised DNN). See section 9 of
+  `PROJECT_PROGRESS.md` for the full comparison.
 
 ## Baselines
 
