@@ -40,6 +40,29 @@
   svg { position: relative; width: 100%; height: auto; display: block;
     border-radius: 8px; touch-action: none; }
   .hint { color: var(--muted); font-size: 0.85rem; margin-top: 0.6rem; }
+  /* 시스템 모델 식. 좁은 화면에서는 페이지가 아니라 이 상자만 가로로 스크롤된다. */
+  .intro { margin-bottom: 1.6rem; }
+  .intro h2 { margin-top: 0; }
+  .intro p { margin: 0.5rem 0 0; font-size: 0.92rem; line-height: 1.6; }
+  .intro .lead { font-size: 1.05rem; }
+  .tryit { margin: 0.7rem 0 0; padding-left: 1.3rem; font-size: 0.9rem; line-height: 1.6; }
+  .headline { margin: 0 0 0.9rem; padding: 0.7rem 0.9rem; border-radius: 8px;
+              background: var(--panel); font-size: 0.95rem; line-height: 1.6; }
+  .headline:empty { display: none; }
+  .legend { list-style: none; margin: 0.6rem 0 0; padding: 0;
+            color: var(--muted); font-size: 0.85rem; }
+  .legend li { display: flex; align-items: flex-start; gap: 0.6rem; margin-top: 0.3rem; }
+  .legend svg { flex: 0 0 44px; width: 44px; height: 16px; margin-top: 0.15rem; }
+  .explain { margin-top: 0.6rem; }
+  .explain summary {
+    cursor: pointer; font-size: 0.9rem; font-weight: 600; padding: 0.35rem 0;
+  }
+  .formula {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.85rem; line-height: 1.9; margin: 0.6rem 0 0;
+    padding: 0.5rem 0.75rem; border-left: 3px solid currentColor;
+    overflow-x: auto; white-space: nowrap;
+  }
   table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
   th, td { border-bottom: 1px solid var(--line); padding: 0.45rem 0.6rem; text-align: left; }
   th { background: var(--panel); font-weight: 600; }
@@ -79,6 +102,33 @@
   <a class="navlink" href="../dashboard/index.html">← 실험 결과 대시보드</a>
 </header>
 
+<!-- 화면을 조작하기 전에 읽는 부분: 어떤 문제이고, 이 화면에서 무엇을 확인하는가. -->
+<section class="panel intro">
+  <h2>이 시뮬레이터가 답하는 질문</h2>
+  <p class="lead">
+    라우터 여러 대가 같은 주파수를 함께 쓸 때,
+    <strong>각 라우터의 송신 전력을 얼마로 해야 네트워크 전체가 가장 많은 데이터를 보낼까?</strong>
+  </p>
+  <p>
+    한 라우터가 전력을 올리면 자기 링크는 좋아지지만 옆 링크에는 간섭이 됩니다. 그래서
+    <strong>전부 최대 출력으로 켜는 것은 답이 아닙니다.</strong> 그렇다고 가능한 전력 조합을
+    전부 따져 보려면 라우터 K대에 5<sup>K</sup>가지를 계산해야 합니다. 6대면 15,625가지지만
+    10대면 약 977만 가지, 20대면 약 95조 가지라 기기가 움직일 때마다 다시 계산할 수 없습니다.
+    이 화면은 학습된 모델(GNN)이 그 답을 <strong>밀리초 안에, 최적에 가깝게</strong> 내는지를
+    배치를 직접 바꿔 가며 확인하는 도구입니다.
+  </p>
+  <ol class="tryit">
+    <li><strong>전부 켜면 얼마나 손해인가.</strong> 결과 표에서 All-max와 GNN의 합 용량을
+      비교해 보세요. 지도에서 회색으로 꺼진 링크가 그 차이를 만듭니다.</li>
+    <li><strong>AI의 답이 정답에 얼마나 가까운가.</strong> 라우터 8대 이하에서는 모든 조합을
+      세어 본 완전탐색 결과가 함께 나옵니다. "기준 대비"가 그 비율입니다.</li>
+    <li><strong>라우터가 늘어나면.</strong> 라우터 수를 10 이상으로 올리면 완전탐색은
+      계산할 수 없게 되지만 GNN은 계속 같은 속도로 답합니다.</li>
+    <li><strong>배치가 바뀌면.</strong> 라우터나 디바이스를 끌어서 옮기면 켜고 끄는 선택이
+      그 자리에서 다시 정해집니다.</li>
+  </ol>
+</section>
+
 <div class="layout">
   <div class="panel">
     <div class="controls">
@@ -89,8 +139,8 @@
       <label>배치
         <select id="layout">
           <option value="paired" selected>근접 페어링 (현실적 IoT)</option>
-          <option value="random">무작위 (최악 조건)</option>
-          <option value="dense">밀집 (간섭 심함)</option>
+          <option value="random">무작위 (페어링 없음)</option>
+          <option value="dense">밀집 페어링 (이웃 간섭 강함)</option>
         </select>
       </label>
       <label>서비스 기준
@@ -106,27 +156,110 @@
       <canvas id="coverage"></canvas>
       <svg id="map" xmlns="http://www.w3.org/2000/svg"></svg>
     </div>
-    <p class="hint">
-      사각형이 라우터, 원이 디바이스입니다. 같은 색이 한 쌍이고, 회색은 꺼진 링크입니다.
-      선 굵기가 할당 전력이며 붉은 점선은 간섭입니다. <strong>끌어서 옮겨 보세요.</strong>
-    </p>
+    <!-- 지도 범례. 선과 도형은 drawNetwork()가 그리는 것과 같은 모양이다. -->
+    <ul class="legend">
+      <li>
+        <svg viewBox="0 0 44 16" aria-hidden="true">
+          <rect x="2" y="2" width="12" height="12" rx="3" fill="#2563eb"/>
+          <circle cx="35" cy="8" r="5" fill="#fff" stroke="#2563eb" stroke-width="3"/>
+        </svg>
+        <span><strong>사각형</strong>은 라우터, <strong>원</strong>은 디바이스입니다.
+          같은 색이 한 쌍입니다. <strong>끌어서 옮겨 보세요.</strong></span>
+      </li>
+      <li>
+        <svg viewBox="0 0 44 16" aria-hidden="true">
+          <line x1="2" y1="8" x2="42" y2="8" stroke="#2563eb" stroke-width="4"/>
+        </svg>
+        <span><strong>색 실선</strong>은 켜진 링크입니다. 라우터가 자기 디바이스로 보내는
+          신호이고, <strong>굵을수록 GNN이 준 전력이 큽니다</strong>(0.25 ~ 1.0).</span>
+      </li>
+      <li>
+        <svg viewBox="0 0 44 16" aria-hidden="true">
+          <line x1="2" y1="8" x2="42" y2="8" stroke="#64748b" stroke-width="1.5" opacity="0.8"/>
+        </svg>
+        <span><strong>가는 회색 실선</strong>은 GNN이 끈 링크입니다. 전력이 0이라
+          신호도 간섭도 내지 않습니다.</span>
+      </li>
+      <li>
+        <svg viewBox="0 0 44 16" aria-hidden="true">
+          <line x1="2" y1="8" x2="42" y2="8" stroke="#dc2626" stroke-width="1.5"
+                stroke-dasharray="3 4" opacity="0.7"/>
+        </svg>
+        <span><strong>붉은 점선</strong>은 간섭입니다. 켜진 라우터의 전파가 자기 것이 아닌
+          다른 디바이스에 닿는 경로이며, 켜진 라우터 하나마다 나머지 디바이스 전부로
+          그어집니다. 라우터를 끄면 그 라우터에서 나가는 점선이 사라집니다.</span>
+      </li>
+      <li>
+        <svg viewBox="0 0 44 16" aria-hidden="true">
+          <rect x="2" y="1" width="40" height="14" rx="3" fill="#2563eb" opacity="0.22"/>
+        </svg>
+        <span><strong>옅게 칠한 영역</strong>은 그 자리에 수신기를 놓았을 때 위에서 고른
+          <strong>서비스 기준(SINR) 이상</strong>을 얻는 범위입니다. 색은 그 지점을 가장 잘
+          서비스하는 라우터의 색입니다. 전파에 물리적 경계는 없으므로 간섭까지 포함해
+          계산한 영역이며, 다른 라우터를 켜면 줄어들고 기준을 낮추면 넓어집니다.</span>
+      </li>
+      <li>
+        <svg viewBox="0 0 44 16" aria-hidden="true">
+          <rect x="2.5" y="1.5" width="39" height="13" rx="3" fill="none" stroke="#c3cfe0"/>
+        </svg>
+        <span><strong>칠해지지 않은 곳</strong>은 어느 라우터로도 기준을 못 넘는 자리입니다.</span>
+      </li>
+    </ul>
     <p class="hint">
       기본값인 <strong>근접 페어링</strong>은 기기가 자기 라우터 근처에 있는 실제 IoT
       배치입니다. <strong>무작위</strong>는 기기와 라우터를 넓은 영역에 독립적으로
-      뿌리는 최악 조건이라 내 기기보다 남의 라우터가 더 가깝습니다. 그래서 대부분의
+      뿌려서 내 기기보다 남의 라우터가 더 가까운 경우가 흔합니다. 세 배치 중 링크 SIR이
+      가장 낮습니다(라우터 6개 기준 중앙값 약 -12 dB). 그래서 대부분의
       라우터를 끄는 것이 최적해가 되는데, 알고리즘 때문이 아니라 그 지형에서는
-      동시에 보낼 수 없기 때문입니다.
-    </p>
-    <p class="hint">
-      옅게 칠한 영역은 그 자리에 수신기를 놓았을 때 <strong>선택한 SINR 기준 이상</strong>을
-      얻는 범위이고, 색은 그 지점을 가장 잘 서비스하는 라우터입니다.
-      전파에 물리적 경계는 없으므로 이 영역은 간섭까지 포함해 계산한 것이며,
-      다른 라우터를 켜면 줄어듭니다. 빈 곳은 어느 라우터로도 기준을 못 넘는 자리입니다.
+      동시에 보낼 수 없기 때문입니다. <strong>밀집 페어링</strong>은 그 사이입니다.
+      기기는 자기 라우터 근처에 있지만 라우터들이 가운데 좁은 영역에 모여 있어 이웃
+      간섭이 강합니다. 라우터 6개 기준으로 최적해가 평균 2.8개를 켜므로, 전부 켜거나
+      거의 다 끄는 것이 아니라 <strong>어느 링크를 함께 켤지</strong> 골라야 합니다.
     </p>
   </div>
 
   <div class="panel">
+    <!-- 지금 화면의 배치에서 나온 결론 한 문단. drawResults()가 채운다. -->
+    <p id="headline" class="headline"></p>
     <table id="results"></table>
+    <!-- 표를 읽는 데 필요한 정의. 기본은 접혀 있어 표와 전력 칸이 한 화면에 들어온다. -->
+    <details class="explain">
+      <summary>표 읽는 법 — SINR, 합 용량, 식</summary>
+    <p class="hint">
+      <strong>SINR</strong>(신호 대 간섭 및 잡음비)은 디바이스가 받는 신호 중 내 라우터에서
+      온 전력이 방해가 되는 전력(다른 라우터의 간섭 + 잡음)의 몇 배인지입니다. 시끄러운
+      방에서 상대방 목소리가 주변 소음보다 얼마나 큰지와 같습니다. 화면에서는 dB로
+      표시하며, <strong>0 dB</strong>는 신호와 방해가 같은 크기, <strong>10 dB</strong>는
+      10배, <strong>20 dB</strong>는 100배입니다. 링크 하나의 용량으로 바꾸면 각각 약
+      1.0, 3.5, 6.7 bit/s/Hz입니다. 내 라우터의 전력을 올리면 내 SINR은 오르지만 그 전력이
+      다른 링크에는 간섭이 되어 남의 SINR을 내립니다. 그래서 전력을 라우터마다 따로
+      정할 수 없고 함께 정해야 합니다. 위의 <strong>서비스 기준</strong>은 지도에서 이
+      값 이상인 영역을 칠하는 문턱입니다.
+    </p>
+    <p class="hint">
+      <strong>합 용량</strong>은 모든 라우터-디바이스 링크가 같은 주파수를 동시에 쓸 때
+      네트워크 전체가 1 Hz당 1초에 실어 나를 수 있는 비트 수(bit/s/Hz)입니다.
+      링크마다 log2(1 + SINR)을 구해 더한 값이라, 클수록 같은 대역폭으로 더 많은 데이터를
+      보냅니다. 예를 들어 합 용량 7이면 대역폭 20 MHz에서 이론상 약 140 Mbps입니다.
+      꺼진 링크는 0을 더하지만 남에게 주는 간섭도 없애므로, 몇 개를 끄는 편이 합이 더
+      커질 수 있습니다.
+    </p>
+    <!-- H는 이미 전력 이득이므로 제곱하지 않는다 (communication.py와 같은 정의). -->
+    <div class="formula">
+      SINR<sub>k</sub> = P<sub>k</sub>·H<sub>kk</sub> / ( N + Σ<sub>m≠k</sub> P<sub>m</sub>·H<sub>km</sub> )<br>
+      C<sub>sum</sub> = Σ<sub>k</sub> log<sub>2</sub>( 1 + SINR<sub>k</sub> )
+    </div>
+    <p class="hint">
+      P<sub>k</sub>는 라우터 k의 송신 전력, H<sub>km</sub>은 라우터 m에서 디바이스 k로 가는
+      채널 전력 이득, N은 잡음 전력입니다. 분자는 내 라우터에서 온 신호, 분모의 합은
+      다른 라우터들이 켜져 있어서 생기는 간섭입니다.
+    </p>
+    <p class="hint">
+      <strong>기준 대비</strong>는 그 방법의 합 용량을 기준(완전탐색, 라우터가 많으면
+      국소 탐색)의 합 용량으로 나눈 비율이고, <strong>ms</strong>는 전력을 정하는 데 걸린
+      시간, <strong>ON</strong>은 켜 둔 라우터 수입니다.
+    </p>
+    </details>
     <h2>GNN이 고른 라우터별 전력</h2>
     <div id="power"></div>
     <p id="powerNote">

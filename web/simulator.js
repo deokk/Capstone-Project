@@ -42,6 +42,7 @@ const COVERAGE_ALPHA = 54;
 // about a 46 m reach, which leaves room for neighbours to carve into.
 const DEFAULT_COVERAGE_DB = 10;
 
+const OFF_LINK_COLOUR = "#64748b";   // 꺼진 링크의 실선 (범례와 같은 색)
 const PALETTE = [
   "#1d4ed8", "#b45309", "#0f766e", "#9333ea", "#dc2626",
   "#0891b2", "#65a30d", "#db2777", "#ca8a04", "#4f46e5",
@@ -85,14 +86,40 @@ function randomLayout(count) {
   return { routers, devices };
 }
 
-/** Routers crowded together: interference dominates and most links should be off. */
+/**
+ * Routers crowded into the middle, each device still close to its own router.
+ *
+ * This is the in-between regime. Pairing keeps every wanted signal strong, but
+ * the neighbouring routers are close enough that their interference is strong
+ * too (median link SIR about +2.5 dB at K = 6, against -12.4 dB for the random
+ * layout and +14.3 dB for the paired one). The sum-capacity optimum keeps about
+ * 2.8 of 6 routers on, so the method has to choose WHICH links share the
+ * channel rather than switching nearly all of them off or leaving them all on.
+ *
+ * The earlier version scattered devices over the whole area. Every router was
+ * then about equally far from every device, and the optimum was to keep exactly
+ * one router on in all 400 sampled layouts, which showed nothing the random
+ * layout did not already show.
+ */
+const DENSE_SIDE = 30;     // routers fall in a square this wide, centred in the area
+const DENSE_RADIUS = 8;    // each device sits within this distance of its router
+
 function denseLayout(count) {
   const routers = [];
   const devices = [];
   const centre = AREA / 2;
   for (let k = 0; k < count; k += 1) {
-    routers.push([centre + (Math.random() - 0.5) * 24, centre + (Math.random() - 0.5) * 24]);
-    devices.push([Math.random() * AREA, Math.random() * AREA]);
+    const router = [
+      centre + (Math.random() - 0.5) * DENSE_SIDE,
+      centre + (Math.random() - 0.5) * DENSE_SIDE,
+    ];
+    const angle = Math.random() * 2 * Math.PI;
+    const radius = DENSE_RADIUS * Math.sqrt(Math.random());   // uniform over the disc
+    routers.push(router);
+    devices.push([
+      Math.min(Math.max(router[0] + radius * Math.cos(angle), 0), AREA),
+      Math.min(Math.max(router[1] + radius * Math.sin(angle), 0), AREA),
+    ]);
   }
   return { routers, devices };
 }
@@ -315,11 +342,14 @@ function drawNetwork() {
   for (let k = 0; k < state.routers.length; k += 1) {
     const on = (power[k] ?? 0) > ON_THRESHOLD;
     const colour = on ? PALETTE[k % PALETTE.length] : "#c3cfe0";
+    // A switched-off link keeps a thin line so the pairing stays readable. It is
+    // drawn in a darker grey than the off nodes; at the node colour and 0.35
+    // opacity it vanished against the coverage shading behind it.
     parts.push(
       `<line x1="${toView(state.routers[k][0])}" y1="${toView(state.routers[k][1])}" ` +
       `x2="${toView(state.devices[k][0])}" y2="${toView(state.devices[k][1])}" ` +
-      `stroke="${colour}" stroke-width="${on ? 1 + 3 * power[k] : 1}" ` +
-      `opacity="${on ? 0.9 : 0.35}"/>`);
+      `stroke="${on ? colour : OFF_LINK_COLOUR}" stroke-width="${on ? 1 + 3 * power[k] : 1.5}" ` +
+      `opacity="${on ? 0.9 : 0.8}"/>`);
   }
 
   for (let k = 0; k < state.routers.length; k += 1) {
@@ -372,6 +402,48 @@ function formatPower(power) {
   }).join("");
 }
 
+/**
+ * Say in words what the table shows for the layout on screen.
+ *
+ * The table is five rows of numbers; the point of the project is one comparison
+ * inside it. Turning every router to full power is the obvious thing to do and
+ * it is usually far from the best sum capacity, because each router's signal is
+ * every other device's interference. This writes that comparison out, plus how
+ * close the model came to the reference and how much transmit power it saved.
+ */
+function describeOutcome() {
+  const { model, allMax: everyone, full, local } = state.results;
+  if (!model || !everyone) return "";
+
+  const routers = state.routers.length;
+  const active = model.power.filter((value) => value > ON_THRESHOLD).length;
+  const used = model.power.reduce((sum, value) => sum + value, 0);
+  const allOn = everyone.power.reduce((sum, value) => sum + value, 0);
+  const saved = allOn > 0 ? (1 - used / allOn) * 100 : 0;
+
+  // Capacity gain over all-max. Guard the ratio: all-max can be close to zero.
+  const gain = everyone.capacity > 1e-9 ? model.capacity / everyone.capacity : null;
+  let text = `<strong>이 배치에서:</strong> 라우터 ${routers}대를 전부 최대 출력으로 켜면 ` +
+    `합 용량이 ${everyone.capacity.toFixed(2)}입니다. GNN이 고른 대로 ${active}대만 켜면 ` +
+    `<strong>${model.capacity.toFixed(2)}</strong>입니다`;
+  if (gain !== null && gain >= 1.005) text += ` (${gain.toFixed(1)}배)`;
+  text += saved >= 0.5 ? `. 송신 전력은 ${saved.toFixed(0)}% 덜 씁니다. ` : ". ";
+
+  const combos = actionCount(routers, state.model.spec.power_candidates.length).toLocaleString();
+  if (full) {
+    const ratio = (model.capacity / full.capacity) * 100;
+    text += `${combos}가지 조합을 모두 세어 본 최적해의 <strong>${ratio.toFixed(2)}%</strong>입니다.`;
+  } else if (state.searchProgress !== null) {
+    text += `완전탐색이 ${combos}가지 조합을 세는 중입니다.`;
+  } else if (local) {
+    const ratio = (model.capacity / Math.max(local.capacity, model.capacity)) * 100;
+    text += `조합이 ${combos}가지라 완전탐색은 할 수 없고, GNN은 ` +
+      `${model.ms < 1 ? model.ms.toFixed(2) : model.ms.toFixed(0)} ms에 답했습니다. ` +
+      `국소 탐색이 찾은 최선의 <strong>${ratio.toFixed(2)}%</strong>입니다.`;
+  }
+  return text;
+}
+
 function drawResults() {
   const model = state.results.model;
   if (!model) return;
@@ -418,6 +490,7 @@ function drawResults() {
     `<tr><th>방법</th><th>합 용량</th><th>기준 대비</th><th>ms</th><th>ON</th></tr>${body}`;
 
   elements.power.innerHTML = formatPower(model.power);
+  elements.headline.innerHTML = describeOutcome();
 
   const total = state.routers.length;
   const limit = fullSearchFeasible(total, state.model.spec.power_candidates.length);
@@ -520,7 +593,7 @@ async function evaluateMany(samples = 100) {
       `<td class="num">${(stats.std * 100).toFixed(2)}%p</td>` +
       `<td class="num">${(stats.min * 100).toFixed(2)}%</td></tr>`).join("") +
     `</table><p class="pending">라우터 ${routers}개, ${layout === "random" ? "무작위" :
-      layout === "dense" ? "밀집" : "근접 페어링"} 배치 ${samples}개. ` +
+      layout === "dense" ? "밀집 페어링" : "근접 페어링"} 배치 ${samples}개. ` +
     `기준은 ${exact ? "완전탐색 최적해" : "국소 탐색이 찾은 최선"}입니다.</p>`;
 }
 
@@ -607,6 +680,7 @@ export async function start() {
   elements.table = document.getElementById("results");
   elements.power = document.getElementById("power");
   elements.note = document.getElementById("note");
+  elements.headline = document.getElementById("headline");
   elements.count = document.getElementById("count");
   elements.countLabel = document.getElementById("countLabel");
   elements.layout = document.getElementById("layout");
@@ -648,7 +722,9 @@ export async function start() {
   state.msPerAction = (performance.now() - started)
     / actionCount(5, state.model.spec.power_candidates.length) / 5;
 
-  applyLayout("random", Number(elements.count.value));
+  // Start from the placement the menu shows. This was hard-coded to "random",
+  // so the first screen drew a random layout under the label "근접 페어링".
+  applyLayout(elements.layout.value, Number(elements.count.value));
   attachEvents();
   recompute({ includeSlow: true });
 }
