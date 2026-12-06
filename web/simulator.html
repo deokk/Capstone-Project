@@ -41,11 +41,6 @@
     border-radius: 8px; touch-action: none; }
   .hint { color: var(--muted); font-size: 0.85rem; margin-top: 0.6rem; }
   /* 시스템 모델 식. 좁은 화면에서는 페이지가 아니라 이 상자만 가로로 스크롤된다. */
-  .intro { margin-bottom: 1.6rem; }
-  .intro h2 { margin-top: 0; }
-  .intro p { margin: 0.5rem 0 0; font-size: 0.92rem; line-height: 1.6; }
-  .intro .lead { font-size: 1.05rem; }
-  .tryit { margin: 0.7rem 0 0; padding-left: 1.3rem; font-size: 0.9rem; line-height: 1.6; }
   .headline { margin: 0 0 0.9rem; padding: 0.7rem 0.9rem; border-radius: 8px;
               background: var(--panel); font-size: 0.95rem; line-height: 1.6; }
   .headline:empty { display: none; }
@@ -101,33 +96,6 @@
   </div>
   <a class="navlink" href="../dashboard/index.html">← 실험 결과 대시보드</a>
 </header>
-
-<!-- 화면을 조작하기 전에 읽는 부분: 어떤 문제이고, 이 화면에서 무엇을 확인하는가. -->
-<section class="panel intro">
-  <h2>이 시뮬레이터가 답하는 질문</h2>
-  <p class="lead">
-    라우터 여러 대가 같은 주파수를 함께 쓸 때,
-    <strong>각 라우터의 송신 전력을 얼마로 해야 네트워크 전체가 가장 많은 데이터를 보낼까?</strong>
-  </p>
-  <p>
-    한 라우터가 전력을 올리면 자기 링크는 좋아지지만 옆 링크에는 간섭이 됩니다. 그래서
-    <strong>전부 최대 출력으로 켜는 것은 답이 아닙니다.</strong> 그렇다고 가능한 전력 조합을
-    전부 따져 보려면 라우터 K대에 5<sup>K</sup>가지를 계산해야 합니다. 6대면 15,625가지지만
-    10대면 약 977만 가지, 20대면 약 95조 가지라 기기가 움직일 때마다 다시 계산할 수 없습니다.
-    이 화면은 학습된 모델(GNN)이 그 답을 <strong>밀리초 안에, 최적에 가깝게</strong> 내는지를
-    배치를 직접 바꿔 가며 확인하는 도구입니다.
-  </p>
-  <ol class="tryit">
-    <li><strong>전부 켜면 얼마나 손해인가.</strong> 결과 표에서 All-max와 GNN의 합 용량을
-      비교해 보세요. 지도에서 회색으로 꺼진 링크가 그 차이를 만듭니다.</li>
-    <li><strong>AI의 답이 정답에 얼마나 가까운가.</strong> 라우터 8대 이하에서는 모든 조합을
-      세어 본 완전탐색 결과가 함께 나옵니다. "기준 대비"가 그 비율입니다.</li>
-    <li><strong>라우터가 늘어나면.</strong> 라우터 수를 10 이상으로 올리면 완전탐색은
-      계산할 수 없게 되지만 GNN은 계속 같은 속도로 답합니다.</li>
-    <li><strong>배치가 바뀌면.</strong> 라우터나 디바이스를 끌어서 옮기면 켜고 끄는 선택이
-      그 자리에서 다시 정해집니다.</li>
-  </ol>
-</section>
 
 <div class="layout">
   <div class="panel">

@@ -25,3 +25,7 @@ sweep_runs/
 Thumbs.db
 data_variable/
 data_mixed/
+
+# 발표 자료와 보고서 사본은 저장소에 올리지 않는다
+presentation/
+report/
