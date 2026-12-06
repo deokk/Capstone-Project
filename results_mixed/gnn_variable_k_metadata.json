@@ -1,0 +1,29 @@
+{
+  "train_k": [
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "evaluated_k": [
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "epochs": 60,
+  "batch_size": 64,
+  "seed": 42,
+  "top_n": 10,
+  "parameters": 95941,
+  "runtime": {
+    "python": "3.9.6",
+    "torch": "2.5.1",
+    "device": "cpu",
+    "cuda_available": false,
+    "cuda_version": null,
+    "cuda_visible_devices": null
+  }
+}

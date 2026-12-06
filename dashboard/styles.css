@@ -65,6 +65,21 @@ h2 {
   gap: 8px;
 }
 
+.navlink {
+  padding: 7px 11px;
+  border: 1px solid var(--blue);
+  border-radius: 6px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.navlink:hover {
+  background: #1d4ed8;
+}
+
 .setup span {
   padding: 7px 10px;
   border: 1px solid var(--line);
@@ -162,6 +177,57 @@ figure {
   grid-column: span 1;
 }
 
+.full {
+  grid-column: 1 / -1;
+}
+
+.footnote {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.decode-chart {
+  display: grid;
+  gap: 14px;
+}
+
+.decode-row {
+  display: grid;
+  grid-template-columns: 200px 1fr 230px;
+  align-items: center;
+  gap: 14px;
+  font-size: 13px;
+}
+
+.decode-bars {
+  display: grid;
+  gap: 4px;
+}
+
+.decode-bars .track {
+  height: 11px;
+}
+
+.decode-row .value {
+  color: #334155;
+  text-align: right;
+}
+
+.gain {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #e8f3ee;
+  color: #07663f;
+  font-size: 12px;
+  font-weight: 760;
+}
+
 .bar-chart,
 .mini-bars,
 .metric-bars,
@@ -188,10 +254,41 @@ figure {
 }
 
 .track {
+  position: relative;
   height: 14px;
   border-radius: 999px;
   background: #e9eef3;
   overflow: hidden;
+}
+
+/* +/- one standard deviation across the training seeds. */
+.whisker {
+  position: absolute;
+  top: 50%;
+  height: 9px;
+  box-sizing: border-box;
+  border-left: 2px solid rgba(23, 33, 43, 0.5);
+  border-right: 2px solid rgba(23, 33, 43, 0.5);
+  transform: translateY(-50%);
+}
+
+.whisker::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: rgba(23, 33, 43, 0.5);
+  transform: translateY(-50%);
+}
+
+.spread {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .fill {
@@ -328,6 +425,78 @@ figcaption {
 
   .panel-head p:last-child {
     max-width: none;
+    text-align: left;
+  }
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.data-table th,
+.data-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.data-table th {
+  background: #f4f7f9;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 760;
+}
+
+.data-table td.num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.data-table td.dim {
+  color: var(--muted);
+}
+
+.data-table td.best {
+  color: #07663f;
+  font-weight: 760;
+}
+
+.data-table tr.trained {
+  background: #f6f8fd;
+}
+
+.tag.muted {
+  background: #94a3b8;
+}
+
+.data-table tr.worstcase td:first-child {
+  color: var(--muted);
+}
+
+.tag {
+  margin-left: 5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--blue);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 760;
+}
+
+@media (max-width: 720px) {
+  .decode-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .decode-row .value {
     text-align: left;
   }
 }

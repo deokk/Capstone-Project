@@ -16,6 +16,7 @@
         <span>K = 6</span>
         <span>Noise = 1e-6</span>
         <span>Power = 0 / 0.25 / 0.5 / 0.75 / 1.0</span>
+        <a class="navlink" href="../web/simulator.html">실시간 시뮬레이터 →</a>
       </div>
     </header>
 
@@ -23,13 +24,40 @@
       <section class="cards" id="methodCards" aria-label="method summary"></section>
 
       <section class="grid">
+        <article class="panel full">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Decoding</p>
+              <h2>라우터별 argmax vs 상위 <span id="decodeTopN">N</span>개 재채점</h2>
+            </div>
+            <p>
+              흐린 막대가 argmax, 진한 막대가 상위 N개 재채점입니다.
+              가는 선은 학습 seed 3개의 ±1 표준편차이고,
+              차이가 작아 보이지 않도록 가로축은 50%부터 그렸습니다.
+            </p>
+          </div>
+          <div class="decode-chart" id="decodeBars"></div>
+          <p class="footnote">
+            신경망은 라우터마다 독립적으로 점수를 내므로 argmax는 라우터끼리 서로
+            간섭한다는 사실을 무시합니다. 점수가 높은 조합 N개를 실제 합용량으로
+            다시 채점하면 전수 탐색과의 차이가 대부분 사라집니다.
+            <br />
+            막대는 seed 3개의 평균이라 아래 "Full-search 대비 평균 용량비"의 단일 실행
+            수치와 다릅니다. 특히 DQN은 단일 실행이 평균보다 1.88σ 높아 유리한 seed였고,
+            오차막대가 그 이유를 보여 줍니다. 막대에 마우스를 올리면 단일 실행 값이 뜹니다.
+          </p>
+        </article>
+
         <article class="panel wide">
           <div class="panel-head">
             <div>
               <p class="eyebrow">Capacity benchmark</p>
               <h2>Full-search 대비 평균 용량비</h2>
             </div>
-            <p>Supervised DNN과 Unsupervised DNN이 최적 기준에 가장 가깝습니다.</p>
+            <p>
+              학습 기반 방법과 단순 기준선의 성능 차이를 비교합니다.
+              K = 6, <strong>제약 없는 배치</strong>(최악 조건) 기준입니다.
+            </p>
           </div>
           <div class="bar-chart" id="ratioBars"></div>
         </article>
@@ -44,13 +72,64 @@
           <div class="mini-bars" id="activeBars"></div>
         </article>
 
+        <article class="panel full" id="gnnSeedPanel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Seed stability</p>
+              <h2>학습 seed를 바꿔도 같은 답이 나오는가 (GNN)</h2>
+            </div>
+            <p>
+              seed <span id="gnnSeedCount">3</span>개로 각각 학습했습니다.
+              선은 평균, 띠는 ±1 표준편차입니다.
+            </p>
+          </div>
+          <svg id="gnnSeedChart" class="line-chart" viewBox="0 0 940 320" role="img"></svg>
+          <div class="legend" id="gnnSeedLegend"></div>
+          <p class="footnote">
+            argmax의 변동은 모델이 얼마나 좋은지가 아니라 라우터별 점수의 1위와 2위가
+            얼마나 아슬아슬한지에서 나옵니다. seed가 바뀌면 그 경계에 걸친 샘플의 판정이
+            뒤집힙니다. 상위 <span id="gnnSeedTopN">N</span>개를 실제 합용량으로 다시
+            채점하면 그 경계가 사라지므로 seed가 달라도 같은 답에 도달합니다.
+            평균 표준편차 <strong id="gnnSeedRatio">—</strong>.
+          </p>
+        </article>
+
+        <article class="panel full" id="scalingPanel">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Generalisation</p>
+              <h2>학습하지 않은 라우터 수로의 외삽 (GNN)</h2>
+            </div>
+            <p>
+              K = 6에서만 학습한 GNN을 K = 10 / 15 / 20과 세 가지 배치 조건에서
+              평가했습니다. 현실적 배치를 위에, 최악 조건을 아래에 둡니다.
+              비율은 각 조건에서 찾은 최선 해 대비입니다.
+            </p>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="scalingTable"></table>
+          </div>
+          <p class="footnote">
+            상위 <span id="scalingTopN">N</span>개 재채점은 국소 탐색과 정확도가 거의
+            같습니다. 큰 K에서는 국소 탐색이 0.6%p 안쪽으로 앞서지만, 모델보다 수십 배
+            느립니다. 전수 탐색은 K = 20에서 사실상 불가능합니다.
+            <br />
+            <strong>반경 8m / 15m</strong>은 기기가 자기 라우터 근처에 있는 실제 IoT
+            배치이고, 여기서는 라우터의 71~86%가 켜집니다.
+            <strong>제약 없음</strong>은 기기와 라우터를 넓은 영역에 독립적으로 뿌려
+            링크 SIR 중앙값이 음수가 되는 최악 조건이라, 12~22%만 켜는 것이 최적해가
+            됩니다. 알고리즘이 과하게 끄는 것이 아니라 그 지형에서는 동시에 보낼 수
+            없기 때문입니다.
+          </p>
+        </article>
+
         <article class="panel wide">
           <div class="panel-head">
             <div>
               <p class="eyebrow">Sample preview</p>
               <h2>샘플별 용량비 추세</h2>
             </div>
-            <p>앞 8개 테스트 샘플입니다. y축은 0.25~1.00 기준입니다.</p>
+            <p>앞 8개 테스트 샘플입니다. y축은 0.00~1.00 기준입니다.</p>
           </div>
           <svg id="ratioTrace" class="line-chart" viewBox="0 0 940 360" role="img"></svg>
           <div class="legend" id="traceLegend"></div>
@@ -89,6 +168,22 @@
 
       <section class="figure-grid" aria-label="generated figures">
         <figure>
+          <img src="../figures/decoding_comparison.png" alt="디코딩 방식 비교" />
+          <figcaption>디코딩 방식 비교</figcaption>
+        </figure>
+        <figure>
+          <img src="../figures/extrapolation_results_mixed_server.png" alt="라우터 수 외삽" />
+          <figcaption>라우터 수 외삽</figcaption>
+        </figure>
+        <figure>
+          <img src="../figures/distribution_shift_results_mixed_server.png" alt="배치 조건 변화" />
+          <figcaption>배치 조건 변화</figcaption>
+        </figure>
+        <figure>
+          <img src="../figures/seed_stability.png" alt="시드 반복 안정성" />
+          <figcaption>시드 반복 안정성</figcaption>
+        </figure>
+        <figure>
           <img src="../figures/network_test_sample.png" alt="테스트 네트워크 배치" />
           <figcaption>테스트 네트워크 배치</figcaption>
         </figure>
@@ -107,6 +202,7 @@
       </section>
     </main>
 
+    <script src="data.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -5,25 +6,36 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from artifact_metadata import config_signature, require_compatible_metadata, write_metadata
+from communication import compute_sum_capacity
+from experiment_config import (
+    DATA_DIR,
+    EPSILON,
+    INPUT_DIM,
+    K,
+    NOISE_POWER,
+    NUM_POWER_CANDIDATES,
+    OUTPUT_DIM,
+    POWER_CANDIDATES,
+    RANDOM_SEED,
+    RESULTS_DIR,
+)
+from training_utils import (
+    DEVICE_CHOICES,
+    dataloader_kwargs,
+    move_batch,
+    print_runtime,
+    resolve_device,
+    runtime_details,
+    seed_everything,
+)
 
-# Easy-to-modify constants
-K = 6
-INPUT_DIM = K * K
-POWER_CANDIDATES = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
-NUM_POWER_CANDIDATES = len(POWER_CANDIDATES)
-OUTPUT_DIM = K * NUM_POWER_CANDIDATES
-NOISE_POWER = 1e-6
-EPSILON = 1e-30
-RANDOM_SEED = 42
-
-BATCH_SIZE = 32
+# 128 for every method: at this size the top-N decoding the pipeline actually
+# uses cannot tell 32 and 128 apart, and 128 trains 2.2x faster (3.1절).
+BATCH_SIZE = 128
 EPOCHS = 300
 LEARNING_RATE = 1e-3
 PRINT_EVERY = 50
-
-DATA_DIR = Path("data")
-RESULTS_DIR = Path("results")
-
 
 class PowerControlDNN(nn.Module):
     """Classify one discrete transmit-power candidate for each router."""
@@ -54,11 +66,11 @@ def reshape_logits(logits):
     return logits
 
 
-def load_data():
-    H_train = np.loadtxt(DATA_DIR / "H_train.dat")
-    H_test = np.loadtxt(DATA_DIR / "H_test.dat")
-    label_train = np.loadtxt(DATA_DIR / "label_train.dat")
-    label_test = np.loadtxt(DATA_DIR / "label_test.dat")
+def load_data(data_dir):
+    H_train = np.loadtxt(data_dir / "H_train.dat")
+    H_test = np.loadtxt(data_dir / "H_test.dat")
+    label_train = np.loadtxt(data_dir / "label_train.dat")
+    label_test = np.loadtxt(data_dir / "label_test.dat")
 
     if H_train.shape[1] != INPUT_DIM or H_test.shape[1] != INPUT_DIM:
         raise ValueError(f"H files must have {INPUT_DIM} columns.")
@@ -130,43 +142,17 @@ def indices_to_powers(indices):
     return powers
 
 
-def compute_sinr(H, P, noise_power):
-    """
-    Compute SINR for all IoT devices.
-
-    H[k, m] is the power gain from router m to device k. H is already a
-    power gain/pathloss-scale value, so it is used directly and is not squared.
-    """
-    desired_signal = P * np.diag(H)
-    received_power = H.dot(P)
-    interference = received_power - desired_signal
-    sinr = desired_signal / (noise_power + interference)
-
-    if np.any(sinr < 0.0):
-        raise ValueError("SINR contains negative values.")
-
-    return sinr
-
-
-def compute_sum_capacity(H, P, noise_power):
-    sinr = compute_sinr(H, P, noise_power)
-    capacity = np.sum(np.log2(1.0 + sinr))
-
-    if not np.isfinite(capacity):
-        raise ValueError("Capacity is not finite.")
-
-    return capacity
-
-
-def train_model(model, train_loader):
+def train_model(model, train_loader, device, epochs):
     criterion = nn.CrossEntropyLoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
 
-    for epoch in range(1, EPOCHS + 1):
+    for epoch in range(1, epochs + 1):
         model.train()
         total_loss = 0.0
 
         for X_batch, target_indices in train_loader:
+            X_batch = move_batch(X_batch, device)
+            target_indices = move_batch(target_indices, device)
             optimizer.zero_grad()
             logits = model(X_batch)
             loss = criterion(
@@ -180,13 +166,13 @@ def train_model(model, train_loader):
         average_loss = total_loss / len(train_loader.dataset)
 
         if epoch == 1 or epoch % PRINT_EVERY == 0:
-            print(f"Epoch {epoch:4d}/{EPOCHS}, train cross entropy: {average_loss:.6e}")
+            print(f"Epoch {epoch:4d}/{epochs}, train cross entropy: {average_loss:.6e}")
 
 
-def evaluate_model(model, X_test, H_test, label_test, target_test_indices):
+def evaluate_model(model, X_test, H_test, label_test, target_test_indices, device):
     model.eval()
     with torch.no_grad():
-        X_tensor = torch.from_numpy(X_test)
+        X_tensor = move_batch(torch.from_numpy(X_test), device)
         logits = model(X_tensor)
         probabilities = probabilities_from_logits(logits)
         predicted_indices = torch.argmax(probabilities, dim=2).cpu().numpy()
@@ -222,12 +208,31 @@ def evaluate_model(model, X_test, H_test, label_test, target_test_indices):
     return result
 
 
-def main():
-    np.random.seed(RANDOM_SEED)
-    torch.manual_seed(RANDOM_SEED)
-    RESULTS_DIR.mkdir(exist_ok=True)
+def parse_args():
+    parser = argparse.ArgumentParser(description="Train the supervised power-control DNN.")
+    parser.add_argument("--device", choices=DEVICE_CHOICES, default="auto")
+    parser.add_argument("--epochs", type=int, default=EPOCHS)
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--seed", type=int, default=RANDOM_SEED)
+    parser.add_argument("--output-dir", type=str, default=str(RESULTS_DIR))
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    return parser.parse_args()
 
-    H_train, H_test, label_train, label_test = load_data()
+
+def main():
+    args = parse_args()
+    if args.epochs <= 0 or args.batch_size <= 0:
+        raise ValueError("epochs and batch-size must be positive.")
+
+    require_compatible_metadata(args.data_dir / "channel_metadata.json", "channel_data")
+    require_compatible_metadata(args.data_dir / "label_metadata.json", "fullsearch_labels")
+    device = resolve_device(args.device)
+    seed_everything(args.seed)
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    print_runtime(device)
+
+    H_train, H_test, label_train, label_test = load_data(args.data_dir)
     X_train, X_test, mean, std = normalize_H(H_train, H_test)
 
     target_train_indices = powers_to_candidate_indices(label_train[:, 1:])
@@ -237,12 +242,18 @@ def main():
         torch.from_numpy(X_train),
         torch.from_numpy(target_train_indices),
     )
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=args.batch_size,
+        shuffle=True,
+        **dataloader_kwargs(device, args.seed),
+    )
 
-    model = PowerControlDNN(INPUT_DIM, OUTPUT_DIM)
-    train_model(model, train_loader)
+    model = PowerControlDNN(INPUT_DIM, OUTPUT_DIM).to(device)
+    train_model(model, train_loader, device, args.epochs)
 
-    result = evaluate_model(model, X_test, H_test, label_test, target_test_indices)
+    result = evaluate_model(model, X_test, H_test, label_test, target_test_indices, device)
+    runtime = runtime_details(device)
 
     torch.save(
         {
@@ -252,13 +263,28 @@ def main():
             "input_mean": mean,
             "input_std": std,
             "epsilon": EPSILON,
+            "noise_power": NOISE_POWER,
+            "config_signature": config_signature(),
+            "training_seed": args.seed,
+            "runtime": runtime,
         },
-        RESULTS_DIR / "trained_model.pt",
+        output_dir / "trained_model.pt",
     )
 
-    np.savetxt(RESULTS_DIR / "dnn_result.dat", result)
-    print(f"Saved {RESULTS_DIR / 'trained_model.pt'}")
-    print(f"Saved {RESULTS_DIR / 'dnn_result.dat'}")
+    np.savetxt(output_dir / "dnn_result.dat", result)
+    write_metadata(
+        output_dir / "dnn_metadata.json",
+        "supervised_dnn",
+        {
+            "epochs": args.epochs,
+            "batch_size": args.batch_size,
+            "learning_rate": LEARNING_RATE,
+            "training_seed": args.seed,
+            "runtime": runtime,
+        },
+    )
+    print(f"Saved {output_dir / 'trained_model.pt'}")
+    print(f"Saved {output_dir / 'dnn_result.dat'}")
 
 
 if __name__ == "__main__":

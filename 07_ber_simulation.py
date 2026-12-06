@@ -1,19 +1,10 @@
-from pathlib import Path
-
 import numpy as np
 
+from artifact_metadata import require_compatible_metadata, write_metadata
+from experiment_config import DATA_DIR, INPUT_DIM, K, NOISE_POWER, POWER_CANDIDATES, RANDOM_SEED, RESULTS_DIR
 
-# Easy-to-modify constants
-K = 6
-INPUT_DIM = K * K
-POWER_CANDIDATES = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
-NOISE_POWER = 1e-6
-RANDOM_SEED = 42
 BITS_PER_ROUTER = 10000
 ON_THRESHOLD = 1e-5
-
-DATA_DIR = Path("data")
-RESULTS_DIR = Path("results")
 
 
 def load_methods():
@@ -177,6 +168,7 @@ def save_per_sample(methods, metrics):
 
 
 def main():
+    require_compatible_metadata(RESULTS_DIR / "comparison_metadata.json", "method_comparison")
     RESULTS_DIR.mkdir(exist_ok=True)
     rng = np.random.default_rng(RANDOM_SEED)
 
@@ -189,6 +181,11 @@ def main():
     methods, metrics = run_simulation(H_test, powers, n, rng)
     print_and_save_summary(methods, metrics)
     save_per_sample(methods, metrics)
+    write_metadata(
+        RESULTS_DIR / "ber_metadata.json",
+        "ber_simulation",
+        {"bits_per_router": BITS_PER_ROUTER},
+    )
 
 
 if __name__ == "__main__":

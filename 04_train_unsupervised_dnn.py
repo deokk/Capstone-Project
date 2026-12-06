@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -5,25 +6,34 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
-
-# Easy-to-modify constants
-K = 6
-INPUT_DIM = K * K
-POWER_CANDIDATES = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
-NUM_POWER_CANDIDATES = len(POWER_CANDIDATES)
-OUTPUT_DIM = K * NUM_POWER_CANDIDATES
-NOISE_POWER = 1e-6
-EPSILON = 1e-30
-RANDOM_SEED = 42
+from artifact_metadata import config_signature, require_compatible_metadata, write_metadata
+from communication import compute_sum_capacity
+from experiment_config import (
+    DATA_DIR,
+    EPSILON,
+    INPUT_DIM,
+    K,
+    NOISE_POWER,
+    NUM_POWER_CANDIDATES,
+    OUTPUT_DIM,
+    POWER_CANDIDATES,
+    RANDOM_SEED,
+    RESULTS_DIR,
+)
+from training_utils import (
+    DEVICE_CHOICES,
+    dataloader_kwargs,
+    move_batch,
+    print_runtime,
+    resolve_device,
+    runtime_details,
+    seed_everything,
+)
 
 BATCH_SIZE = 128
 EPOCHS = 200
 LEARNING_RATE = 1e-3
 PRINT_EVERY = 25
-
-DATA_DIR = Path("data")
-RESULTS_DIR = Path("results")
-
 
 class UnsupervisedPowerDNN(nn.Module):
     """Predict per-router logits over discrete transmit-power candidates."""
@@ -54,11 +64,11 @@ def reshape_logits(logits):
     return logits
 
 
-def load_data():
+def load_data(data_dir):
     """Load H data and test labels. Training does not use full-search labels."""
-    H_train = np.loadtxt(DATA_DIR / "H_train.dat").astype(np.float32)
-    H_test = np.loadtxt(DATA_DIR / "H_test.dat").astype(np.float32)
-    label_test = np.loadtxt(DATA_DIR / "label_test.dat").astype(np.float32)
+    H_train = np.loadtxt(data_dir / "H_train.dat").astype(np.float32)
+    H_test = np.loadtxt(data_dir / "H_test.dat").astype(np.float32)
+    label_test = np.loadtxt(data_dir / "label_test.dat").astype(np.float32)
 
     if H_train.shape[1] != INPUT_DIM or H_test.shape[1] != INPUT_DIM:
         raise ValueError(f"H_train and H_test must have {INPUT_DIM} columns.")
@@ -153,32 +163,21 @@ def torch_sum_capacity(H_batch, P_batch, noise_power):
 def numpy_sum_capacity(H_flat, P, noise_power):
     """NumPy capacity calculation for evaluation and simple baselines."""
     H = H_flat.reshape(K, K)
-
-    desired_signal = P * np.diag(H)
-    received_power = H.dot(P)
-    interference = received_power - desired_signal
-
-    sinr = desired_signal / (noise_power + interference + 1e-20)
-    if np.any(sinr < -1e-8):
-        raise ValueError("SINR contains negative values.")
-
-    capacity = np.sum(np.log2(1.0 + sinr))
-    if not np.isfinite(capacity):
-        raise ValueError("Capacity is not finite.")
-
-    return capacity
+    return compute_sum_capacity(H, P, noise_power)
 
 
-def train_model(model, train_loader):
+def train_model(model, train_loader, device, epochs):
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
-    power_candidates = torch.tensor(POWER_CANDIDATES, dtype=torch.float32)
+    power_candidates = torch.tensor(POWER_CANDIDATES, dtype=torch.float32, device=device)
 
-    for epoch in range(1, EPOCHS + 1):
+    for epoch in range(1, epochs + 1):
         model.train()
         total_loss = 0.0
         total_capacity = 0.0
 
         for X_batch, H_batch in train_loader:
+            X_batch = move_batch(X_batch, device)
+            H_batch = move_batch(H_batch, device)
             optimizer.zero_grad()
             logits = model(X_batch)
             P_soft = soft_powers_from_logits(logits, power_candidates)
@@ -197,18 +196,18 @@ def train_model(model, train_loader):
 
         if epoch == 1 or epoch % PRINT_EVERY == 0:
             print(
-                f"Epoch {epoch:4d}/{EPOCHS}, "
+                f"Epoch {epoch:4d}/{epochs}, "
                 f"negative capacity loss: {average_loss:.6e}, "
                 f"train capacity: {average_capacity:.6e}"
             )
 
 
-def evaluate_model(model, X_test, H_test, label_test):
+def evaluate_model(model, X_test, H_test, label_test, device):
     model.eval()
-    power_candidates = torch.tensor(POWER_CANDIDATES, dtype=torch.float32)
+    power_candidates = torch.tensor(POWER_CANDIDATES, dtype=torch.float32, device=device)
 
     with torch.no_grad():
-        X_tensor = torch.from_numpy(X_test)
+        X_tensor = move_batch(torch.from_numpy(X_test), device)
         logits = model(X_tensor)
         P_soft = soft_powers_from_logits(logits, power_candidates).cpu().numpy()
         P_hard = hard_powers_from_logits(logits)
@@ -269,22 +268,47 @@ def evaluate_baselines(H_test, label_test):
     print(f"Average random ratio: {np.mean(random_capacity / fullsearch_capacity):.6e}")
 
 
-def main():
-    np.random.seed(RANDOM_SEED)
-    torch.manual_seed(RANDOM_SEED)
-    RESULTS_DIR.mkdir(exist_ok=True)
+def parse_args():
+    parser = argparse.ArgumentParser(description="Train the unsupervised power-control DNN.")
+    parser.add_argument("--device", choices=DEVICE_CHOICES, default="auto")
+    parser.add_argument("--epochs", type=int, default=EPOCHS)
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--seed", type=int, default=RANDOM_SEED)
+    parser.add_argument("--output-dir", type=str, default=str(RESULTS_DIR))
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    return parser.parse_args()
 
-    H_train, H_test, label_test = load_data()
+
+def main():
+    args = parse_args()
+    if args.epochs <= 0 or args.batch_size <= 0:
+        raise ValueError("epochs and batch-size must be positive.")
+
+    require_compatible_metadata(args.data_dir / "channel_metadata.json", "channel_data")
+    require_compatible_metadata(args.data_dir / "label_metadata.json", "fullsearch_labels")
+    device = resolve_device(args.device)
+    seed_everything(args.seed)
+    output_dir = Path(args.output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    print_runtime(device)
+
+    H_train, H_test, label_test = load_data(args.data_dir)
     X_train, X_test, mean, std = normalize_H(H_train, H_test)
 
     train_dataset = TensorDataset(torch.from_numpy(X_train), torch.from_numpy(H_train))
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=args.batch_size,
+        shuffle=True,
+        **dataloader_kwargs(device, args.seed),
+    )
 
-    model = UnsupervisedPowerDNN(INPUT_DIM, OUTPUT_DIM)
-    train_model(model, train_loader)
+    model = UnsupervisedPowerDNN(INPUT_DIM, OUTPUT_DIM).to(device)
+    train_model(model, train_loader, device, args.epochs)
 
-    result = evaluate_model(model, X_test, H_test, label_test)
+    result = evaluate_model(model, X_test, H_test, label_test, device)
     evaluate_baselines(H_test, label_test)
+    runtime = runtime_details(device)
 
     torch.save(
         {
@@ -294,13 +318,28 @@ def main():
             "input_mean": mean,
             "input_std": std,
             "epsilon": EPSILON,
+            "noise_power": NOISE_POWER,
+            "config_signature": config_signature(),
+            "training_seed": args.seed,
+            "runtime": runtime,
         },
-        RESULTS_DIR / "unsupervised_model.pt",
+        output_dir / "unsupervised_model.pt",
     )
 
-    np.savetxt(RESULTS_DIR / "unsupervised_result.dat", result)
-    print(f"Saved {RESULTS_DIR / 'unsupervised_model.pt'}")
-    print(f"Saved {RESULTS_DIR / 'unsupervised_result.dat'}")
+    np.savetxt(output_dir / "unsupervised_result.dat", result)
+    write_metadata(
+        output_dir / "unsupervised_metadata.json",
+        "unsupervised_dnn",
+        {
+            "epochs": args.epochs,
+            "batch_size": args.batch_size,
+            "learning_rate": LEARNING_RATE,
+            "training_seed": args.seed,
+            "runtime": runtime,
+        },
+    )
+    print(f"Saved {output_dir / 'unsupervised_model.pt'}")
+    print(f"Saved {output_dir / 'unsupervised_result.dat'}")
 
 
 if __name__ == "__main__":
