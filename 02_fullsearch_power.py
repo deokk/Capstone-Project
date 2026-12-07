@@ -1,53 +1,22 @@
+import argparse
 from pathlib import Path
 
 import numpy as np
 
-
-# Easy-to-modify constants
-K = 6
-INPUT_DIM = K * K
-POWER_CANDIDATES = np.array([0.0, 0.25, 0.5, 0.75, 1.0])
-NOISE_POWER = 1e-6
-
-DATA_DIR = Path("data")
+from artifact_metadata import require_compatible_metadata, write_metadata
+from communication import compute_capacity_for_powers
+from experiment_config import DATA_DIR, INPUT_DIM, K, NOISE_POWER, POWER_CANDIDATES
+from fullsearch import action_chunk, action_count
 
 
 def generate_power_vectors(power_candidates, k):
     """Return all candidate^k combinations as rows of a (num_actions, k) array."""
-    num_candidates = len(power_candidates)
-    num_actions = num_candidates ** k
-    vectors = np.zeros((num_actions, k), dtype=np.float64)
-
-    for index in range(num_actions):
-        value = index
-        for router in range(k):
-            vectors[index, router] = power_candidates[value % num_candidates]
-            value //= num_candidates
-
-    return vectors
+    return action_chunk(0, action_count(k, power_candidates), k, power_candidates)
 
 
 def batch_sum_capacity(H, power_vectors, noise_power):
-    """
-    Vectorized sum-capacity over every candidate power vector for one H.
-
-    H[k, m] is the power gain from router m to device k. Signal at device k is
-    P_k * H[k, k]; interference is sum over m != k of P_m * H[k, m].
-    """
-    diag = np.diag(H)
-    received = power_vectors @ H.T
-    desired = power_vectors * diag[np.newaxis, :]
-    interference = received - desired
-
-    sinr = desired / (noise_power + interference)
-    if np.any(sinr < 0.0):
-        raise ValueError("SINR contains negative values.")
-
-    capacities = np.sum(np.log2(1.0 + sinr), axis=1)
-    if not np.all(np.isfinite(capacities)):
-        raise ValueError("Capacity contains non-finite values.")
-
-    return capacities
+    """Vectorized sum-capacity over every candidate power vector for one H."""
+    return compute_capacity_for_powers(H, power_vectors, noise_power)
 
 
 def process_dataset(input_path, output_path, power_vectors):
@@ -73,13 +42,31 @@ def process_dataset(input_path, output_path, power_vectors):
     print(f"Saved {output_path}")
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Generate optimal power labels by full search.")
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=DATA_DIR,
+        help="Directory holding H_train.dat and H_test.dat; labels are written beside them.",
+    )
+    return parser.parse_args()
+
+
 def main():
+    args = parse_args()
+    require_compatible_metadata(args.data_dir / "channel_metadata.json", "channel_data")
     power_vectors = generate_power_vectors(POWER_CANDIDATES, K)
     if not np.all(np.isin(power_vectors, POWER_CANDIDATES)):
         raise ValueError("Generated power vectors must use only the candidates.")
 
-    process_dataset(DATA_DIR / "H_train.dat", DATA_DIR / "label_train.dat", power_vectors)
-    process_dataset(DATA_DIR / "H_test.dat", DATA_DIR / "label_test.dat", power_vectors)
+    process_dataset(args.data_dir / "H_train.dat", args.data_dir / "label_train.dat", power_vectors)
+    process_dataset(args.data_dir / "H_test.dat", args.data_dir / "label_test.dat", power_vectors)
+    write_metadata(
+        args.data_dir / "label_metadata.json",
+        "fullsearch_labels",
+        {"power_vector_count": int(power_vectors.shape[0])},
+    )
 
 
 if __name__ == "__main__":

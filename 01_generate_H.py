@@ -1,17 +1,19 @@
-from pathlib import Path
-
 import numpy as np
 
+from artifact_metadata import write_metadata
+from experiment_config import (
+    AREA_SIZE,
+    DATA_DIR,
+    K,
+    MIN_DISTANCE,
+    PATHLOSS_EXPONENT,
+    RANDOM_SEED,
+    TEST_SAMPLE_COUNT,
+    TRAIN_SAMPLE_COUNT,
+)
 
-# Easy-to-modify simulation constants
-K = 6
-AREA_SIZE = 100.0
-PATHLOSS_EXPONENT = 3.0
-MIN_DISTANCE = 1.0
-TRAIN_SAMPLE_COUNT = 10000
-TEST_SAMPLE_COUNT = 2000
-RANDOM_SEED = 42
-OUTPUT_DIR = Path("data")
+
+OUTPUT_DIR = DATA_DIR
 
 
 def generate_positions(rng, sample_count, k, area_size):
@@ -99,6 +101,11 @@ def main():
 
     save_dataset("train", H_train, routers_train, devices_train, OUTPUT_DIR)
     save_dataset("test", H_test, routers_test, devices_test, OUTPUT_DIR)
+    write_metadata(
+        OUTPUT_DIR / "channel_metadata.json",
+        "channel_data",
+        {"files": ["H_train.dat", "H_test.dat", "positions_train.dat", "positions_test.dat"]},
+    )
 
     print(f"Saved training data: {TRAIN_SAMPLE_COUNT} samples")
     print(f"Saved test data: {TEST_SAMPLE_COUNT} samples")

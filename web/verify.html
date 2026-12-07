@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>JS 이식 검증</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 2rem; max-width: 60rem; color: #1b2430; }
+  h1 { font-size: 1.3rem; }
+  table { border-collapse: collapse; margin-top: 1rem; font-size: 0.92rem; }
+  th, td { border: 1px solid #dde4ec; padding: 0.35rem 0.7rem; text-align: right; }
+  th { background: #eef2f7; text-align: center; }
+  td:first-child, th:first-child { text-align: left; }
+  .pass { color: #0f766e; font-weight: 600; }
+  .fail { color: #b4521f; font-weight: 600; }
+  #summary { margin-top: 1.2rem; font-size: 1.05rem; }
+  p.note { color: #5b6472; font-size: 0.9rem; line-height: 1.5; }
+  h2 { font-size: 1rem; margin: 1.6rem 0 0.4rem; color: #5b6472; }
+</style>
+</head>
+<body>
+<h1>JavaScript 이식 검증</h1>
+<p class="note">
+  PyTorch로 기록한 테스트 벡터를 브라우저에서 다시 계산해 비교합니다.
+  모델 가중치는 float32이고 연산 순서가 달라 완전히 같은 비트가 나오지는 않으므로,
+  허용 오차를 1e-4로 둡니다. 이보다 큰 차이는 이식이 틀렸다는 뜻입니다.
+</p>
+<div id="summary">실행 중…</div>
+<div id="detail"></div>
+
+<script src="needs-server.js"></script>
+<script type="module">
+import { PowerControlModel, decide, linkMetrics, sumCapacity, topNIndices } from "./power-control.js";
+import { fullSearch, fullSearchFeasible, localSearch, refine } from "./baselines.js";
+
+const TOLERANCE = 1e-4;
+
+function reshape(flat, rows, cols) {
+  const out = [];
+  for (let r = 0; r < rows; r += 1) out.push(Float32Array.from(flat.slice(r * cols, (r + 1) * cols)));
+  return out;
+}
+
+function render(rows, maxError, failures, timings, decisionMismatches, baselines = {}) {
+  const header = "<tr><th>사례</th><th>K</th><th>로짓 최대 오차</th><th>판정</th><th>비고</th></tr>";
+  const body = rows.map((row) =>
+    `<tr><td>${row.label}</td><td>${row.k}</td>` +
+    `<td>${Number.isFinite(row.error) ? row.error.toExponential(2) : "-"}</td>` +
+    `<td class="${row.ok ? "pass" : "fail"}">${row.ok ? "통과" : "실패"}</td>` +
+    `<td style="text-align:left">${row.note ?? ""}</td></tr>`).join("");
+  document.getElementById("detail").innerHTML =
+    `<table>${header}${body}</table>` +
+    `<h2>브라우저 속도 (샘플 1개)</h2>` +
+    `<table><tr><th>K</th><th>전력 벡터 수</th><th>GNN + 상위 10개</th>` +
+    `<th>국소 탐색</th><th>비</th></tr>` +
+    timings.map((t) =>
+      `<tr><td>${t.k}</td><td>${t.actions.toLocaleString()}</td>` +
+      `<td>${t.modelMs.toFixed(2)} ms</td><td>${t.localMs.toFixed(2)} ms</td>` +
+      `<td>${(t.localMs / t.modelMs).toFixed(2)}배</td></tr>`).join("") +
+    `</table>`;
+
+  const summary = document.getElementById("summary");
+  summary.className = failures === 0 ? "pass" : "fail";
+  summary.textContent = failures === 0
+    ? `통과: ${rows.length}개 검사 모두 성공. 전력 벡터가 PyTorch와 전부 일치 `
+      + `(로짓 최대 오차 ${maxError.toExponential(2)})`
+    : `실패: ${failures}개 검사 불통과, 전력 벡터 불일치 ${decisionMismatches}건 `
+      + `(로짓 최대 오차 ${maxError.toExponential(2)})`;
+  window.__verifyResult = {
+    failures, decisionMismatches, maxError, checks: rows.length, timings, ...baselines,
+  };
+}
+
+async function run() {
+  const model = await PowerControlModel.load("./model.json");
+  const rows = [];
+  let maxError = 0;
+  let failures = 0;
+
+  const topN = model.spec.default_top_n;
+  const candidates = model.spec.power_candidates;
+  const noise = model.spec.noise_power;
+  let decisionMismatches = 0;
+
+  model.spec.test_vectors.forEach((testCase, index) => {
+    const k = testCase.k;
+    const H = reshape(testCase.H, k, k);
+    const expected = reshape(testCase.logits, k, model.spec.num_candidates);
+    const actual = model.score(H);
+
+    let error = 0;
+    for (let router = 0; router < k; router += 1) {
+      for (let c = 0; c < model.spec.num_candidates; c += 1) {
+        error = Math.max(error, Math.abs(actual[router][c] - expected[router][c]));
+      }
+    }
+    maxError = Math.max(maxError, error);
+
+    // What actually matters: the chosen power vector, under both decodings.
+    const argmaxPower = decide(model, H, 1).power;
+    const topNResult = decide(model, H, topN);
+    const samePower = (a, b) => a.length === b.length
+      && a.every((value, i) => Math.abs(value - b[i]) < 1e-9);
+
+    const argmaxOk = samePower(argmaxPower, testCase.argmax_power);
+    const topNOk = samePower(topNResult.power, testCase.topn_power);
+    const capacityOk = Math.abs(topNResult.capacity - testCase.topn_capacity) < 1e-5;
+    if (!argmaxOk || !topNOk) decisionMismatches += 1;
+
+    const ok = error <= TOLERANCE && argmaxOk && topNOk && capacityOk;
+    if (!ok) failures += 1;
+    rows.push({
+      label: `#${index + 1}`, k, error, ok,
+      note: ok ? "전력 일치" : [
+        error > TOLERANCE ? "로짓" : null,
+        !argmaxOk ? "argmax 전력" : null,
+        !topNOk ? `상위${topN} 전력` : null,
+        !capacityOk ? "용량" : null,
+      ].filter(Boolean).join(", ") + " 불일치",
+    });
+  });
+
+  // The SINR equation exists twice: once per link in linkMetrics, once inlined
+  // in sumCapacity's hot loop. The per-link capacities must add up to the sum,
+  // or the simulator's chips would report a different physics than the table.
+  let linkSplitOk = true;
+  let worstSplitError = 0;
+  model.spec.test_vectors.forEach((testCase) => {
+    const H = testCase.H;
+    const power = testCase.topn_power;
+    const { bits } = linkMetrics(H, power, model.spec.noise_power);
+    let total = 0;
+    for (let k = 0; k < bits.length; k += 1) total += bits[k];
+    const error = Math.abs(total - sumCapacity(H, power, model.spec.noise_power));
+    worstSplitError = Math.max(worstSplitError, error);
+    if (error > 1e-9) linkSplitOk = false;
+  });
+  if (!linkSplitOk) failures += 1;
+  rows.push({
+    label: "링크별 분해", k: "-", error: worstSplitError, ok: linkSplitOk,
+    note: linkSplitOk ? "합계가 sumCapacity와 일치" : "링크별 용량 합이 어긋남",
+  });
+
+  // Decoding sanity: top-N can never be worse than plain argmax, because the
+  // argmax vector is among the candidates it checks.
+  let decodingOk = true;
+  const timings = [];
+  for (const testCase of model.spec.test_vectors) {
+    const k = testCase.k;
+    const H = reshape(testCase.H, k, k);
+    if (decide(model, H, topN).capacity < decide(model, H, 1).capacity - 1e-9) decodingOk = false;
+
+    if (!timings.some((t) => t.k === k)) {
+      // Warm the JIT first, then repeat: a single call measures compilation.
+      for (let i = 0; i < 10; i += 1) decide(model, H, topN);
+      let started = performance.now();
+      for (let i = 0; i < 30; i += 1) decide(model, H, topN);
+      const modelMs = (performance.now() - started) / 30;
+
+      for (let i = 0; i < 3; i += 1) localSearch(H, candidates, noise, { restarts: 5 });
+      started = performance.now();
+      for (let i = 0; i < 8; i += 1) localSearch(H, candidates, noise, { restarts: 5 });
+      const localMs = (performance.now() - started) / 8;
+
+      const actions = candidates.length ** k;
+      timings.push({ k, modelMs, localMs, actions });
+    }
+  }
+  if (!decodingOk) failures += 1;
+  rows.push({
+    label: `상위 ${topN}개 >= argmax`, k: "-", error: 0, ok: decodingOk,
+    note: decodingOk ? "성립" : "위반",
+  });
+
+  // The baselines the simulator compares against must agree with the Python
+  // versions too, or the comparison it shows would be meaningless.
+  let searchMismatches = 0;
+  let localMismatches = 0;
+
+  model.spec.test_vectors.forEach((testCase, index) => {
+    const k = testCase.k;
+    const H = reshape(testCase.H, k, k);
+
+    if (testCase.optimum_capacity !== undefined && fullSearchFeasible(k, candidates.length)) {
+      const found = fullSearch(H, candidates, noise);
+      const ok = Math.abs(found.capacity - testCase.optimum_capacity) < 1e-6;
+      if (!ok) { searchMismatches += 1; failures += 1; }
+      rows.push({
+        label: `완전탐색 #${index + 1}`, k, error: Math.abs(found.capacity - testCase.optimum_capacity),
+        ok, note: ok ? "파이썬과 일치" : "불일치",
+      });
+    }
+
+    const fromOff = refine(H, new Array(k).fill(0), candidates, noise);
+    const localOk = Math.abs(fromOff.capacity - testCase.local_from_off_capacity) < 1e-6;
+    if (!localOk) { localMismatches += 1; failures += 1; }
+    rows.push({
+      label: `국소탐색 #${index + 1}`, k,
+      error: Math.abs(fromOff.capacity - testCase.local_from_off_capacity),
+      ok: localOk, note: localOk ? "파이썬과 일치" : "불일치",
+    });
+  });
+
+  render(rows, maxError, failures, timings, decisionMismatches,
+         { searchMismatches, localMismatches });
+}
+
+run().catch((error) => {
+  document.getElementById("summary").textContent = `오류: ${error.message}`;
+  document.getElementById("summary").className = "fail";
+  window.__verifyResult = { failures: -1, error: error.message };
+});
+</script>
+</body>
+</html>
