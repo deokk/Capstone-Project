@@ -33,7 +33,7 @@
 ### 0. 저장소 받기
 
 ```bash
-git clone https://github.com/deokk/Capstone-Project.git
+git clone https://github.com/kkiiimmm/Capstone-Project.git
 ```
 
 ```bash
@@ -41,6 +41,12 @@ cd Capstone-Project
 ```
 
 ### 1. 시뮬레이터 실행
+
+**설치 없이 바로 열기** : <https://kkiiimmm.github.io/Capstone-Project/web/simulator.html>
+
+위 주소는 저장소의 `main` 브랜치를 GitHub Pages로 그대로 보여 주는 것입니다. 계산은 모두
+브라우저 안에서 이루어지며 별도 서버는 없습니다. 아래는 저장소를 내려받아 자기 컴퓨터에서
+실행하는 방법입니다.
 
 학습된 모델(`web/model.json`, `web/model.weights.bin`, 합계 416 KB)이 저장소에 들어
 있어서 PyTorch 없이 바로 실행됩니다. 브라우저가 모듈과 모델 파일을 불러와야 하므로
@@ -50,7 +56,8 @@ cd Capstone-Project
 python3 -m http.server 8731 --bind 127.0.0.1
 ```
 
-브라우저에서 <http://127.0.0.1:8731/web/simulator.html> 을 엽니다.
+서버를 띄운 그 컴퓨터의 브라우저에서 <http://127.0.0.1:8731/web/simulator.html> 을 엽니다.
+이 주소는 서버가 켜져 있는 동안에만, 그 컴퓨터에서만 열립니다.
 
 **화면 사용법**
 
